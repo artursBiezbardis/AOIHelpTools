@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from app.repositories.mashFileRepository.exportMashToExcelRepository import ExportToExcelRepository
 from app.services.mashFileServices.mashFileService import MashFileService
@@ -98,6 +98,47 @@ class CompareTablesTest(unittest.TestCase):
             all_table,
         )
 
+    def test_first_component_difference_is_listed_and_painted_yellow(self):
+        # Mash files have no title row. The first line is a component.
+        rows_a = [
+            ['C1', 'OLD', 'RES', 1.25, 2.5, 90, 'TOP', 'SMD', 'R', ''],
+            ['R2', 'SAME', 'RES', 3, 4, 0, 'TOP', 'SMD', 'R', ''],
+        ]
+        rows_b = [
+            ['C1', 'NEW', 'RES', 1.25, 2.5, 90, 'TOP', 'SMD', 'R', ''],
+            ['R2', 'SAME', 'RES', 3, 4, 0, 'TOP', 'SMD', 'R', ''],
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            first = self._write_mash(os.path.join(folder, 'a.xlsx'), rows_a)
+            second = self._write_mash(os.path.join(folder, 'b.xlsx'), rows_b)
+            all_table, diff_table, _cells = MashFileService().compare_two_mashes(first, second, COMPARED)
+            self.assertEqual(listed_names(all_table), ['C1', 'C1', 'R2', 'R2'])
+            self.assertEqual(listed_names(diff_table), ['C1', 'C1'])
+
+            path = os.path.join(folder, 'mashCompareExport.xlsx')
+            ExportToExcelRepository().create_store_excel(
+                path, diff_table, MashCompare.mash_compare_table_headings
+            )
+            sheet = load_workbook(path).active
+
+        # Part Number is the third column. Only the C1 pair is yellow there.
+        self.assertTrue(self._is_yellow(sheet.cell(row=2, column=3)))
+        self.assertTrue(self._is_yellow(sheet.cell(row=3, column=3)))
+        self.assertFalse(self._is_yellow(sheet.cell(row=2, column=1)))
+        self.assertFalse(self._is_yellow(sheet.cell(row=2, column=2)))
+        self.assertEqual(sheet.cell(row=2, column=2).value, 'C1')
+        self.assertEqual(sheet.cell(row=3, column=3).value, 'NEW')
+
+    def test_column_title_row_is_not_treated_as_a_component(self):
+        header = ['Name', 'Part Number', 'Description', 'X', 'Y', 'Rotation', 'Side', 'Mount', 'Type', 'Remarks']
+        rows_a = [['C1', 'OLD', 'RES', 1, 2, 90, 'TOP', 'SMD', 'R', '']]
+        rows_b = [['C1', 'NEW', 'RES', 1, 2, 90, 'TOP', 'SMD', 'R', '']]
+        with tempfile.TemporaryDirectory() as folder:
+            first = self._write_mash(os.path.join(folder, 'a.xlsx'), rows_a, header)
+            second = self._write_mash(os.path.join(folder, 'b.xlsx'), rows_b, header)
+            _all_table, diff_table, _cells = MashFileService().compare_two_mashes(first, second, COMPARED)
+        self.assertEqual(listed_names(diff_table), ['C1', 'C1'])
+
     def test_full_export_highlights_only_cells_that_differ(self):
         headings = ['Mash', 'Name', 'Part Number']
         table = [
@@ -118,6 +159,17 @@ class CompareTablesTest(unittest.TestCase):
         self.assertFalse(self._is_yellow(sheet.cell(row=2, column=1)))
         self.assertFalse(self._is_yellow(sheet.cell(row=5, column=3)))
         self.assertFalse(self._is_yellow(sheet.cell(row=6, column=3)))
+
+    @staticmethod
+    def _write_mash(path, rows, header=None):
+        workbook = Workbook()
+        sheet = workbook.active
+        if header:
+            sheet.append(header)
+        for row in rows:
+            sheet.append(list(row))
+        workbook.save(path)
+        return path
 
     @staticmethod
     def _is_yellow(cell):
