@@ -14,26 +14,28 @@ class MashFileService:
         mash_data = {}
         file_name = helper.Helpers().get_filename_from_path(location)
         for item in mash_table:
-            if not isinstance(item[0], (int, float, complex)):
-                component_name = item[0].strip()
-                if self.is_valid_component_name(component_name):
-                    item = np.array(item)
-                    item = item.tolist()
-                    item = self.format_data_content(item)
-                    mash_data[component_name] = item
-                    component_names.append(component_name)
+            component_name = self.component_name_from_cell(item[0] if len(item) else None)
+            if component_name and self.is_valid_component_name(component_name):
+                row = self.format_data_content(list(item))
+                mash_data[component_name] = row
+                component_names.append(component_name)
         results = [file_name, component_names, mash_data]
 
         return results
 
     def compare_two_mashes(self, location1, location2, mash_values_not_compared):
 
-        empty_row = ['', '', '', '', '', '', '', '', '', '']
-        compare_table = []
         mash1 = self.extract_mash_data(location1)
         mash2 = self.extract_mash_data(location2)
         self.round_coordinates(mash1[2])
         self.round_coordinates(mash2[2])
+        return self.build_compare_tables(mash1, mash2, mash_values_not_compared)
+
+    def build_compare_tables(self, mash1, mash2, mash_values_not_compared):
+
+        empty_row = ['', '', '', '', '', '', '', '', '', '']
+        all_table = []
+        diff_table = []
         file_name1 = mash1[0]
         file_name2 = mash2[0]
         comp_name_list1 = mash1[1]
@@ -49,37 +51,64 @@ class MashFileService:
             no_data = ['no data', 'no data', 'no data', 'no data', 'no data', 'no data', 'no data', 'no data',
                        'no data', 'no data']
             if component not in mash_data1:
-                mash_data1[component] = no_data
+                mash_data1[component] = list(no_data)
             if component not in mash_data2:
-                mash_data2[component] = no_data
+                mash_data2[component] = list(no_data)
 
             mash_data1[component] = self.update_cell_to_ignore(mash_data1[component],
                                                                mash_columns_not_to_compare)
             mash_data2[component] = self.update_cell_to_ignore(mash_data2[component],
                                                                mash_columns_not_to_compare)
-            if not self.rows_equal(mash_data1[component], mash_data2[component]):
-                row_count += 1
-                data_row1 = mash_data1[component]
-                data_row2 = mash_data2[component]
+            data_row1 = [file_name1] + list(mash_data1[component])
+            data_row2 = [file_name2] + list(mash_data2[component])
+            all_table.append(data_row1)
+            all_table.append(data_row2)
+            all_table.append(list(empty_row))
 
-                # Row/column pairs used to paint differing Excel cells yellow on export.
-                data_row_diff_location = self.locate_diff_in_row(row_count, data_row1, data_row2)
+            # Same rule as the Excel export: a row is listed when at least one
+            # cell other than the mash file name would be painted yellow.
+            if self.display_pair_has_difference(data_row1, data_row2):
+                row_count += 1
+                # Column indexes are on the mash row, before the file name is prepended.
+                data_row_diff_location = self.locate_diff_in_row(
+                    row_count, mash_data1[component], mash_data2[component]
+                )
                 cells_with_differences.append(data_row_diff_location[0])
                 cells_with_differences.append(data_row_diff_location[1])
-                data_row1.insert(0, file_name1)
-                data_row2.insert(0, file_name2)
-                compare_table.append(data_row1)
-                compare_table.append(data_row2)
-                compare_table.append(empty_row)
+                diff_table.append(data_row1)
+                diff_table.append(data_row2)
+                diff_table.append(list(empty_row))
                 row_count += 2
 
-        return [compare_table, cells_with_differences]
+        return [all_table, diff_table, cells_with_differences]
+
+    @staticmethod
+    def visible_compare_rows(all_table, diff_table, differences_only):
+        if differences_only:
+            return diff_table
+        return all_table
+
+    @staticmethod
+    def display_pair_has_difference(row1, row2):
+        # Column 0 is the mash file name. It always differs and is never yellow.
+        return not MashFileService.rows_equal(row1[1:], row2[1:])
 
     @staticmethod
     def rows_equal(row1, row2):
-        if len(row1) != len(row2):
-            return False
-        return all(MashFileService.values_equal(left, right) for left, right in zip(row1, row2))
+        width = min(len(row1), len(row2))
+        for index in range(width):
+            if not MashFileService.values_equal(row1[index], row2[index]):
+                return False
+        extras = list(row1[width:]) + list(row2[width:])
+        return all(MashFileService.values_equal(cell, '') for cell in extras)
+
+    @staticmethod
+    def component_name_from_cell(value):
+        if isinstance(value, bool) or isinstance(value, (int, float, complex)):
+            return ''
+        if not isinstance(value, str):
+            return ''
+        return value.strip()
 
     @staticmethod
     def get_list_of_components_from_mashes(comp_name_list1, comp_name_list2):
@@ -114,48 +143,51 @@ class MashFileService:
 
     @staticmethod
     def values_equal(left, right):
-        left = MashFileService.normalize_cell(left)
-        right = MashFileService.normalize_cell(right)
-        return left == right
+        return MashFileService.normalize_cell(left) == MashFileService.normalize_cell(right)
 
     @staticmethod
     def normalize_cell(value):
+        # Same normalization the Excel export uses before it paints a cell yellow.
         if value is None:
             return ''
         if isinstance(value, float) and np.isnan(value):
             return ''
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
             return float(value)
         text = str(value).strip()
         if text.lower() in ('', 'nan', 'none'):
             return ''
-        return value
+        try:
+            return float(text.replace(',', '.'))
+        except ValueError:
+            return text.upper()
 
     @staticmethod
     def format_data_content(item):
-        component = item
+        component = list(item[:10])
+        if len(component) < 10:
+            component.extend([''] * (10 - len(component)))
         for key, value in enumerate(component):
-            if key >= 10:
-                del component[key]
-            else:
-                if isinstance(value, float) and np.isnan(value):
-                    component[key] = ''
-                elif not isinstance(value, (int, float)):
-                    str_value = str(value).strip().replace(",", ".")
-
-                    if str_value.lower() in ('', 'nan', 'none'):
-                        str_value = ''
-                    elif not helper.Helpers().is_number(str_value):
-                        str_value = str_value.upper()
-                        str_value = helper.Helpers().replace_special_letters(str_value)
-                    else:
-                        str_value = float(str_value)
-
-                    component[key] = str_value
-                elif isinstance(value, (int, float)) and not isinstance(value, bool):
-                    component[key] = float(value)
-
+            component[key] = MashFileService._format_cell(value)
         return component
+
+    @staticmethod
+    def _format_cell(value):
+        if isinstance(value, float) and np.isnan(value):
+            return ''
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return float(value)
+        str_value = str(value).strip().replace(',', '.')
+        if str_value.lower() in ('', 'nan', 'none'):
+            return ''
+        if helper.Helpers().is_number(str_value):
+            return float(str_value)
+        str_value = str_value.upper()
+        return helper.Helpers().replace_special_letters(str_value)
 
     @staticmethod
     def round_coordinates(mash_data):

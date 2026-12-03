@@ -3,6 +3,8 @@ import math
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill
 
+import app.services.mashFileServices.mashFileService as mashFileService
+
 
 class ExportToExcelRepository:
     engine = 'openpyxl'
@@ -40,7 +42,7 @@ class ExportToExcelRepository:
                 # Mash filename always differs between the two files — never highlight it.
                 if col_index == 0:
                     continue
-                if self._values_equal(top[col_index], bottom[col_index]):
+                if mashFileService.MashFileService.values_equal(top[col_index], bottom[col_index]):
                     continue
                 yellow = PatternFill(patternType='solid', fgColor='FFFF00')
                 sheet.cell(row=excel_top, column=col_index + 1).fill = yellow
@@ -66,24 +68,3 @@ class ExportToExcelRepository:
         if text.lower() in ('nan', 'none'):
             return None
         return value
-
-    @staticmethod
-    def _values_equal(left, right) -> bool:
-        def normalize(value):
-            if value is None:
-                return ''
-            if isinstance(value, float) and math.isnan(value):
-                return ''
-            if isinstance(value, bool):
-                return value
-            if isinstance(value, (int, float)):
-                return float(value)
-            text = str(value).strip()
-            if text.lower() in ('', 'nan', 'none'):
-                return ''
-            try:
-                return float(text.replace(',', '.'))
-            except ValueError:
-                return text.upper()
-
-        return normalize(left) == normalize(right)
