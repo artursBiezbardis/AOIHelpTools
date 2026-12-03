@@ -61,9 +61,10 @@ class UpdateRecipeBoardComponentsFromMashRepository:
                                 up_line_offset=float(0),
                                 down_line_offset=float(0)
                         )
-                        for key, removed_component in data['removed_components'].items():
+                        for removed_component in data['removed_components'].values():
                             if fod_area_location.check_contains_component(float(removed_component['RelativeLocation']['a:X']), float(removed_component['RelativeLocation']['a:Y'])):
                                 elements.remove(element)
+                                break
                 except TypeError as e:
                     print(e)
 
