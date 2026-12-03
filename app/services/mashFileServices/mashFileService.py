@@ -28,12 +28,17 @@ class MashFileService:
 
     def compare_two_mashes(self, location1, location2, mash_values_not_compared):
 
-        empty_row = ['', '', '', '', '', '', '', '', '', '']
-        compare_table = []
         mash1 = self.extract_mash_data(location1)
         mash2 = self.extract_mash_data(location2)
         self.round_coordinates(mash1[2])
         self.round_coordinates(mash2[2])
+        return self.build_compare_tables(mash1, mash2, mash_values_not_compared)
+
+    def build_compare_tables(self, mash1, mash2, mash_values_not_compared):
+
+        empty_row = ['', '', '', '', '', '', '', '', '', '']
+        all_table = []
+        diff_table = []
         file_name1 = mash1[0]
         file_name2 = mash2[0]
         comp_name_list1 = mash1[1]
@@ -49,31 +54,40 @@ class MashFileService:
             no_data = ['no data', 'no data', 'no data', 'no data', 'no data', 'no data', 'no data', 'no data',
                        'no data', 'no data']
             if component not in mash_data1:
-                mash_data1[component] = no_data
+                mash_data1[component] = list(no_data)
             if component not in mash_data2:
-                mash_data2[component] = no_data
+                mash_data2[component] = list(no_data)
 
             mash_data1[component] = self.update_cell_to_ignore(mash_data1[component],
                                                                mash_columns_not_to_compare)
             mash_data2[component] = self.update_cell_to_ignore(mash_data2[component],
                                                                mash_columns_not_to_compare)
+            data_row1 = [file_name1] + list(mash_data1[component])
+            data_row2 = [file_name2] + list(mash_data2[component])
+            all_table.append(data_row1)
+            all_table.append(data_row2)
+            all_table.append(list(empty_row))
+
             if not self.rows_equal(mash_data1[component], mash_data2[component]):
                 row_count += 1
-                data_row1 = mash_data1[component]
-                data_row2 = mash_data2[component]
-
-                # Row/column pairs used to paint differing Excel cells yellow on export.
-                data_row_diff_location = self.locate_diff_in_row(row_count, data_row1, data_row2)
+                # Column indexes are on the mash row, before the file name is prepended.
+                data_row_diff_location = self.locate_diff_in_row(
+                    row_count, mash_data1[component], mash_data2[component]
+                )
                 cells_with_differences.append(data_row_diff_location[0])
                 cells_with_differences.append(data_row_diff_location[1])
-                data_row1.insert(0, file_name1)
-                data_row2.insert(0, file_name2)
-                compare_table.append(data_row1)
-                compare_table.append(data_row2)
-                compare_table.append(empty_row)
+                diff_table.append(data_row1)
+                diff_table.append(data_row2)
+                diff_table.append(list(empty_row))
                 row_count += 2
 
-        return [compare_table, cells_with_differences]
+        return [all_table, diff_table, cells_with_differences]
+
+    @staticmethod
+    def visible_compare_rows(all_table, diff_table, differences_only):
+        if differences_only:
+            return diff_table
+        return all_table
 
     @staticmethod
     def rows_equal(row1, row2):
