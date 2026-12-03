@@ -2,6 +2,7 @@ import app.repositories.mashFileRepository.mashFileRepository as mashFileRepo
 import re
 import helpers.helpers as helper
 import numpy as np
+from decimal import Decimal, ROUND_HALF_UP
 
 
 class MashFileService:
@@ -31,6 +32,8 @@ class MashFileService:
         compare_table = []
         mash1 = self.extract_mash_data(location1)
         mash2 = self.extract_mash_data(location2)
+        self.round_coordinates(mash1[2])
+        self.round_coordinates(mash2[2])
         file_name1 = mash1[0]
         file_name2 = mash2[0]
         comp_name_list1 = mash1[1]
@@ -153,6 +156,22 @@ class MashFileService:
                     component[key] = float(value)
 
         return component
+
+    @staticmethod
+    def round_coordinates(mash_data):
+        for row in mash_data.values():
+            for index in (3, 4):
+                if index < len(row):
+                    row[index] = MashFileService.round_coordinate(row[index])
+
+    @staticmethod
+    def round_coordinate(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return value
+        if isinstance(value, float) and np.isnan(value):
+            return value
+        rounded = Decimal(str(float(value))).quantize(Decimal('0.001'), rounding=ROUND_HALF_UP)
+        return float(rounded)
 
     @staticmethod
     def convert_to_list_mash_columns_not_to_compare(mash_values_not_compared):
