@@ -459,6 +459,15 @@ def _board_size(board):
     return width, height
 
 
+def _inside_board(rel_x, rel_y, width, height, mirrored):
+    """A mirrored board flips the coordinate system, so the same board also occupies the negative axes."""
+    if width is None or height is None:
+        return True
+    if mirrored:
+        return (-width - 1 <= rel_x <= width + 1) and (-height - 1 <= rel_y <= height + 1)
+    return (-1 <= rel_x <= width + 1) and (-1 <= rel_y <= height + 1)
+
+
 def _collect_ids(elements):
     ids = []
     links = []
@@ -588,7 +597,7 @@ class AddMissingComponentsRepository:
             mash_x, mash_y, mash_angle = coordinates[ref]
             rel_x, rel_y = transform.pt(mash_x, mash_y)
             rel_x, rel_y = round(rel_x, 4), round(rel_y, 4)
-            if width is not None and height is not None and not (-1 <= rel_x <= width + 1 and -1 <= rel_y <= height + 1):
+            if not _inside_board(rel_x, rel_y, width, height, transform.mirror):
                 lines.append(f'Skipped {ref}: lands at ({rel_x}, {rel_y}), outside the board ({width:.2f} x {height:.2f} mm)')
                 continue
             package = template_info['package']

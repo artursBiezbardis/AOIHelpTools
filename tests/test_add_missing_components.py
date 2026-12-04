@@ -377,6 +377,33 @@ class AddMissingComponentsTest(unittest.TestCase):
         finally:
             folder.cleanup()
 
+    def test_mirrored_board_keeps_coordinates_on_the_negative_axes(self):
+        # mirror + 180 turns positive mash X into negative board X. That is still on the board.
+        folder = tempfile.TemporaryDirectory()
+        try:
+            write_tree(folder.name, '0.board', board('B1', 1, 0, 0, [
+                component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100),
+            ], self.fiducials))
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', -100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'C1': mash_part('CAP100', -10, 20, 0),
+                'D2': mash_part('CAP100', 30, 40, 0),
+                'C9': mash_part('CAP100', -500, 40, 0),
+            }
+            result = AddMissingComponentsRepository().add(folder.name, mash, {}, ['D2', 'C9'])
+            report = '\n'.join(result['lines'])
+
+            self.assertIn('mirror=yes', report)
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'D2')[0]
+            self.assertEqual(get_xy(placed, 'RelativeLocation'), (-30.0, 40.0))
+            self.assertEqual(components_named(saved, 'C9'), [])
+            self.assertIn('outside the board', report)
+        finally:
+            folder.cleanup()
+
 
 class UpdateRecipeFromMashTest(unittest.TestCase):
     def test_update_writes_added_parts_into_the_recipe(self):
