@@ -309,12 +309,13 @@ def make_template(component, board):
     return template
 
 
-def place(template, old_part, board, ref, part_number, rel_x, rel_y, rel_rot, next_id, link_id):
+def place(template, old_part, board, ref, part_number, rel_x, rel_y, rel_rot, next_id, link_id, shift_x=0.0, shift_y=0.0):
     component = copy.deepcopy(template)
     board_x, board_y = get_xy(board)
     board_rotation = get_rot(board)
     board_name = txt(board, 'Name') or ''
-    absolute_x, absolute_y = rot(rel_x, rel_y, board_rotation)
+    # CAD coordinates stay mirrored. Absolute position follows the same shift the board already uses.
+    absolute_x, absolute_y = rot(rel_x + shift_x, rel_y + shift_y, board_rotation)
     absolute_x += board_x
     absolute_y += board_y
     total = norm360(rel_rot + board_rotation)
@@ -459,6 +460,42 @@ def _board_size(board):
     return width, height
 
 
+def _mirrored_axis_shift(board, components):
+    """Shift from CAD coordinates to absolute position, in the board frame.
+
+    On a mirrored board the CAD origin sits on the far edge, so existing components
+    already sit one board-width (or height) away from their CAD position.
+    """
+    width, height = _board_size(board)
+    rotation = get_rot(board)
+    origin_x, origin_y = get_xy(board)
+    shifts_x = []
+    shifts_y = []
+    for name, component in components.items():
+        if rules.is_fod(name, txt(component, 'PartNumber'), txt(component, 'PackageName')):
+            continue
+        if ch(component, 'RelativeLocation') is None or ch(component, 'Position') is None:
+            continue
+        rel_x, rel_y = get_xy(component, 'RelativeLocation')
+        abs_x, abs_y = get_xy(component)
+        local_x, local_y = rot(abs_x - origin_x, abs_y - origin_y, -rotation)
+        shifts_x.append(local_x - rel_x)
+        shifts_y.append(local_y - rel_y)
+    if not shifts_x:
+        return 0.0, 0.0
+    shift_x = sorted(shifts_x)[len(shifts_x) // 2]
+    shift_y = sorted(shifts_y)[len(shifts_y) // 2]
+
+    def snap(value, size):
+        if size is None:
+            return 0.0
+        if abs(value - size) <= max(1.0, abs(size) * 0.02):
+            return size
+        return 0.0
+
+    return snap(shift_x, width), snap(shift_y, height)
+
+
 def _inside_board(rel_x, rel_y, width, height, mirrored):
     """A mirrored board flips the coordinate system, so the same board also occupies the negative axes."""
     if width is None or height is None:
@@ -559,6 +596,15 @@ class AddMissingComponentsRepository:
                     }
                 if board is first_board:
                     last_template = templates[key]
+        board_shifts = {}
+        for _path, board in boards:
+            _points, board_components = board_points(board)
+            shift_x, shift_y = _mirrored_axis_shift(board, board_components)
+            board_shifts[id(board)] = (shift_x, shift_y)
+            if abs(shift_x) > 0.01 or abs(shift_y) > 0.01:
+                lines.append(
+                    f'Board {txt(board, "Name")}: mirrored absolute shift ({shift_x:g}, {shift_y:g})'
+                )
         ids, links = _collect_ids([board for _path, board in boards] + [panel])
         next_id = (max(ids) if ids else 0) + 1
         next_link = (max(links) if links else 0) + 1
@@ -623,6 +669,7 @@ class AddMissingComponentsRepository:
                 children = ch(board, 'Children')
                 if children is None:
                     raise ValueError(f'Board {txt(board, "Name")} has no component list.')
+                shift_x, shift_y = board_shifts.get(id(board), (0.0, 0.0))
                 component, next_id, component_id = place(
                     template_info['template'],
                     template_info['part'],
@@ -634,6 +681,8 @@ class AddMissingComponentsRepository:
                     rel_rot,
                     next_id,
                     next_link,
+                    shift_x,
+                    shift_y,
                 )
                 _insert_component(children, component, ref)
                 add_variant_items(panel, component_id, template_info['excluded'])
