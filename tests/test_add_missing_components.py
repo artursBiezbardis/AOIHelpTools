@@ -42,6 +42,12 @@ def xy(tag, x_value, y_value):
     return node
 
 
+def panel_component(name, part, package, cad_x, cad_y, abs_x, abs_y, rotation, comp_id, link_id):
+    element = component(name, part, package, abs_x, abs_y, rotation, comp_id, link_id)
+    set_xy(element, cad_x, cad_y, 'RelativeLocation')
+    return element
+
+
 def component(name, part, package, x_value, y_value, rotation, comp_id, link_id):
     element = etree.Element(q('Element'))
     etree.SubElement(element, q('Name')).text = name
@@ -188,8 +194,8 @@ class AddMissingComponentsTest(unittest.TestCase):
                 component('R1', 'RES100', '0603', 60, 20, 0, 20, 110),
             ], self.fiducials),
             '1.board': board('B2', 2, 200, 0, [
-                component('C1', 'CAP100', '0402', 210, 20, 0, 30, 100),
-                component('R1', 'RES100', '0603', 260, 20, 0, 40, 110),
+                panel_component('C1', 'CAP100', '0402', 10, 20, 210, 20, 0, 30, 100),
+                panel_component('R1', 'RES100', '0603', 60, 20, 260, 20, 0, 40, 110),
             ], self.fiducials),
         }
         self.panel = panel()
@@ -405,9 +411,8 @@ class AddMissingComponentsTest(unittest.TestCase):
         finally:
             folder.cleanup()
 
-    def test_mirrored_board_absolute_position_is_measured_from_the_far_edge(self):
-        # Existing parts on a mirrored board keep negative CAD X and a positive absolute X
-        # one board-width further along. Added parts have to follow that same shift.
+    def test_absolute_position_is_copied_from_the_parts_already_on_the_board(self):
+        # The shift is whatever the existing part shows. It is not the board width.
         folder = tempfile.TemporaryDirectory()
         try:
             origin_x, origin_y = 10.628, 7.896
@@ -415,8 +420,8 @@ class AddMissingComponentsTest(unittest.TestCase):
             absolute_x, absolute_y = 44.105, 155.214
             existing = component('CN1347', 'CAP100', '0402', cad_x, cad_y, 0, 10, 100)
             recipe = board('B1', 1, origin_x, origin_y, [existing], self.fiducials)
-            ch(recipe, 'BoardWidth').text = '182.48'
-            ch(recipe, 'BoardHeight').text = '182.23'
+            ch(recipe, 'BoardWidth').text = '90'
+            ch(recipe, 'BoardHeight').text = '80'
             set_xy(existing, absolute_x, absolute_y)
             set_xy(ch(ch(existing, 'Bodies'), 'Body'), absolute_x + 0.5, absolute_y)
             write_tree(folder.name, '0.board', recipe)
@@ -430,18 +435,142 @@ class AddMissingComponentsTest(unittest.TestCase):
             result = AddMissingComponentsRepository().add(folder.name, mash, {}, ['C21109'])
             report = '\n'.join(result['lines'])
 
+            shift_x = absolute_x - origin_x - cad_x
+            shift_y = absolute_y - origin_y - cad_y
             saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
             placed = components_named(saved, 'C21109')[0]
             self.assertEqual(get_xy(placed, 'RelativeLocation'), (-30.0, 40.0))
-            self.assertAlmostEqual(get_xy(placed)[0], origin_x + 182.48 - 30, delta=0.001)
-            self.assertAlmostEqual(get_xy(placed)[1], origin_y + 40, delta=0.001)
+            self.assertAlmostEqual(get_xy(placed)[0], origin_x + shift_x - 30, delta=0.0001)
+            self.assertAlmostEqual(get_xy(placed)[1], origin_y + shift_y + 40, delta=0.0001)
+            self.assertNotAlmostEqual(get_xy(placed)[0], origin_x - 30, delta=1)
             body = ch(ch(placed, 'Bodies'), 'Body')
-            self.assertAlmostEqual(get_xy(body)[0], origin_x + 182.48 - 30 + 0.5, delta=0.001)
-            self.assertAlmostEqual(get_xy(body)[1], origin_y + 40, delta=0.001)
-            self.assertIn('mirrored absolute shift (182.48, 0)', report)
+            self.assertAlmostEqual(get_xy(body)[0], origin_x + shift_x - 30 + 0.5, delta=0.0001)
+            self.assertAlmostEqual(get_xy(body)[1], origin_y + shift_y + 40, delta=0.0001)
+            self.assertIn('absolute shift', report)
             kept = components_named(saved, 'CN1347')[0]
             self.assertEqual(get_xy(kept, 'RelativeLocation'), (cad_x, cad_y))
             self.assertEqual(get_xy(kept), (absolute_x, absolute_y))
+        finally:
+            folder.cleanup()
+
+    def test_absolute_shift_follows_existing_parts_when_it_is_not_the_board_size(self):
+        folder = tempfile.TemporaryDirectory()
+        try:
+            existing = component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100)
+            recipe = board('B1', 1, 5, 4, [existing], self.fiducials)
+            set_xy(existing, 5 + 10 + 25, 4 + 20 - 12)
+            write_tree(folder.name, '0.board', recipe)
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', 100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'C1': mash_part('CAP100', 10, 20, 0),
+                'C2': mash_part('CAP100', 30, 25, 0),
+            }
+            AddMissingComponentsRepository().add(folder.name, mash, {}, ['C2'])
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'C2')[0]
+            self.assertEqual(get_xy(placed, 'RelativeLocation'), (30.0, 25.0))
+            self.assertEqual(get_xy(placed), (60.0, 17.0))
+        finally:
+            folder.cleanup()
+
+    def test_absolute_shift_is_applied_before_the_board_rotation(self):
+        folder = tempfile.TemporaryDirectory()
+        try:
+            existing = component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100)
+            etree.SubElement(existing, 'RotationZ').text = '90'
+            recipe = board('B1', 1, 5, 4, [existing], self.fiducials)
+            rotation = etree.Element('RotationZ')
+            rotation.text = '90'
+            ch(recipe, 'Position').addnext(rotation)
+            set_xy(existing, -3, 39)
+            write_tree(folder.name, '0.board', recipe)
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', 100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'C1': mash_part('CAP100', 10, 20, 0),
+                'C2': mash_part('CAP100', 30, 25, 0),
+            }
+            AddMissingComponentsRepository().add(folder.name, mash, {}, ['C2'])
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'C2')[0]
+            self.assertEqual(get_xy(placed, 'RelativeLocation'), (30.0, 25.0))
+            self.assertEqual(get_xy(placed), (-8.0, 59.0))
+            self.assertEqual(float(txt(placed, 'RotationZ')), 90.0)
+            self.assertEqual(float(txt(placed, 'RelativeRotation')), 0.0)
+        finally:
+            folder.cleanup()
+
+    def test_flipped_cad_axis_is_copied_from_existing_parts(self):
+        folder = tempfile.TemporaryDirectory()
+        try:
+            first = component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100)
+            second = component('R1', 'RES100', '0603', 60, 20, 0, 20, 110)
+            set_xy(first, 40, 20)
+            set_xy(second, -10, 20)
+            write_tree(folder.name, '0.board', board('B1', 1, 0, 0, [first, second], self.fiducials))
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', 100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'C1': mash_part('CAP100', 10, 20, 0),
+                'R1': mash_part('RES100', 60, 20, 0, kind='R'),
+                'C2': mash_part('CAP100', 30, 25, 0),
+            }
+            result = AddMissingComponentsRepository().add(folder.name, mash, {}, ['C2'])
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'C2')[0]
+            self.assertEqual(get_xy(placed, 'RelativeLocation'), (30.0, 25.0))
+            self.assertEqual(get_xy(placed), (20.0, 25.0))
+            self.assertIn('x flipped', '\n'.join(result['lines']))
+        finally:
+            folder.cleanup()
+
+    def test_absolute_angle_offset_is_copied_from_existing_parts(self):
+        folder = tempfile.TemporaryDirectory()
+        try:
+            existing = component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100)
+            etree.SubElement(existing, 'RotationZ').text = '180'
+            write_tree(folder.name, '0.board', board('B1', 1, 0, 0, [existing], self.fiducials))
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', 100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'C1': mash_part('CAP100', 10, 20, 0),
+                'C2': mash_part('CAP100', 30, 25, 0),
+            }
+            AddMissingComponentsRepository().add(folder.name, mash, {}, ['C2'])
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'C2')[0]
+            self.assertEqual(float(txt(placed, 'RelativeRotation')), 0.0)
+            self.assertEqual(float(txt(placed, 'RotationZ')), 180.0)
+            self.assertEqual(get_xy(placed), (30.0, 25.0))
+        finally:
+            folder.cleanup()
+
+    def test_parts_that_disagree_keep_the_board_origin_placement(self):
+        folder = tempfile.TemporaryDirectory()
+        try:
+            first = component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100)
+            second = component('R1', 'RES100', '0603', 60, 20, 0, 20, 110)
+            set_xy(first, 10, 20)
+            set_xy(second, 90, 50)
+            write_tree(folder.name, '0.board', board('B1', 1, 0, 0, [first, second], self.fiducials))
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', 100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'C1': mash_part('CAP100', 10, 20, 0),
+                'R1': mash_part('RES100', 60, 20, 0, kind='R'),
+                'C2': mash_part('CAP100', 30, 25, 0),
+            }
+            result = AddMissingComponentsRepository().add(folder.name, mash, {}, ['C2'])
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'C2')[0]
+            self.assertEqual(get_xy(placed), (30.0, 25.0))
+            self.assertIn('do not share one CAD-to-absolute placement', '\n'.join(result['lines']))
         finally:
             folder.cleanup()
 

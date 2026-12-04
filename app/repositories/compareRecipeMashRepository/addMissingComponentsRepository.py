@@ -309,16 +309,18 @@ def make_template(component, board):
     return template
 
 
-def place(template, old_part, board, ref, part_number, rel_x, rel_y, rel_rot, next_id, link_id, shift_x=0.0, shift_y=0.0):
+def place(template, old_part, board, ref, part_number, rel_x, rel_y, rel_rot, next_id, link_id, frame=None):
     component = copy.deepcopy(template)
     board_x, board_y = get_xy(board)
     board_rotation = get_rot(board)
     board_name = txt(board, 'Name') or ''
-    # CAD coordinates stay mirrored. Absolute position follows the same shift the board already uses.
-    absolute_x, absolute_y = rot(rel_x + shift_x, rel_y + shift_y, board_rotation)
+    mapper, shift_x, shift_y, angle_offset = frame or (_identity_xy, 0.0, 0.0, 0.0)
+    # CAD stays as aligned. Absolute position and angle follow the parts already on this board.
+    mapped_x, mapped_y = mapper(rel_x, rel_y)
+    absolute_x, absolute_y = rot(mapped_x + shift_x, mapped_y + shift_y, board_rotation)
     absolute_x += board_x
     absolute_y += board_y
-    total = norm360(rel_rot + board_rotation)
+    total = norm360(rel_rot + board_rotation + angle_offset)
     setxt(component, 'Name', ref)
     setxt(component, 'PartNumber', part_number)
     setxt(component, 'TemplateName', part_number)
@@ -460,17 +462,26 @@ def _board_size(board):
     return width, height
 
 
-def _mirrored_axis_shift(board, components):
-    """Shift from CAD coordinates to absolute position, in the board frame.
+def _identity_xy(x_value, y_value):
+    return x_value, y_value
 
-    On a mirrored board the CAD origin sits on the far edge, so existing components
-    already sit one board-width (or height) away from their CAD position.
-    """
-    width, height = _board_size(board)
+
+# Ways a board can store CAD before its own origin and rotation are applied.
+# The first one that the existing parts agree on is the one new parts use.
+_CAD_MAPS = (
+    ('as stored', _identity_xy),
+    ('x flipped', lambda x_value, y_value: (-x_value, y_value)),
+    ('y flipped', lambda x_value, y_value: (x_value, -y_value)),
+    ('x and y flipped', lambda x_value, y_value: (-x_value, -y_value)),
+    ('rotated 90', lambda x_value, y_value: (-y_value, x_value)),
+    ('rotated 270', lambda x_value, y_value: (y_value, -x_value)),
+)
+
+
+def _poses(board, components):
     rotation = get_rot(board)
     origin_x, origin_y = get_xy(board)
-    shifts_x = []
-    shifts_y = []
+    poses = []
     for name, component in components.items():
         if rules.is_fod(name, txt(component, 'PartNumber'), txt(component, 'PackageName')):
             continue
@@ -479,21 +490,54 @@ def _mirrored_axis_shift(board, components):
         rel_x, rel_y = get_xy(component, 'RelativeLocation')
         abs_x, abs_y = get_xy(component)
         local_x, local_y = rot(abs_x - origin_x, abs_y - origin_y, -rotation)
-        shifts_x.append(local_x - rel_x)
-        shifts_y.append(local_y - rel_y)
-    if not shifts_x:
-        return 0.0, 0.0
-    shift_x = sorted(shifts_x)[len(shifts_x) // 2]
-    shift_y = sorted(shifts_y)[len(shifts_y) // 2]
+        rel_rot = float(txt(component, 'RelativeRotation') or 0)
+        poses.append((rel_x, rel_y, local_x, local_y, rel_rot, get_rot(component)))
+    return poses
 
-    def snap(value, size):
-        if size is None:
-            return 0.0
-        if abs(value - size) <= max(1.0, abs(size) * 0.02):
-            return size
+
+def _board_cad_frame(board, components):
+    """How this board turns CAD into absolute position, learned from its own parts.
+
+    Each part stores both. The same shift, flip, or quarter-turn that lines those
+    pairs up is applied to parts added later. Board width is not assumed.
+    """
+    poses = _poses(board, components)
+    if not poses:
+        return (_identity_xy, 0.0, 0.0, 0.0, 'as stored')
+    best = None
+    for index, (label, mapper) in enumerate(_CAD_MAPS):
+        shifts = []
+        for rel_x, rel_y, local_x, local_y, _rel_rot, _abs_rot in poses:
+            mapped_x, mapped_y = mapper(rel_x, rel_y)
+            shifts.append((local_x - mapped_x, local_y - mapped_y))
+        shift_x = statistics.median(shift[0] for shift in shifts)
+        shift_y = statistics.median(shift[1] for shift in shifts)
+        spread = statistics.median(
+            math.hypot(point[0] - shift_x, point[1] - shift_y) for point in shifts
+        )
+        if best is None or (spread, index) < (best[0], best[1]):
+            best = (spread, index, label, mapper, shift_x, shift_y)
+    spread, _index, label, mapper, shift_x, shift_y = best
+    if spread > 1.0:
+        return (_identity_xy, 0.0, 0.0, 0.0, 'disagrees')
+    if abs(shift_x) < 1e-4:
+        shift_x = 0.0
+    if abs(shift_y) < 1e-4:
+        shift_y = 0.0
+    return (mapper, shift_x, shift_y, _learned_angle_offset(poses, get_rot(board)), label)
+
+
+def _learned_angle_offset(poses, board_rotation):
+    deltas = [
+        round(norm360(abs_rot - rel_rot - board_rotation), 3) % 360
+        for _rel_x, _rel_y, _local_x, _local_y, rel_rot, abs_rot in poses
+    ]
+    chosen, count = Counter(deltas).most_common(1)[0]
+    if count * 2 <= len(deltas):
         return 0.0
-
-    return snap(shift_x, width), snap(shift_y, height)
+    if min(chosen, 360.0 - chosen) < 0.05:
+        return 0.0
+    return chosen
 
 
 def _inside_board(rel_x, rel_y, width, height, mirrored):
@@ -596,14 +640,21 @@ class AddMissingComponentsRepository:
                     }
                 if board is first_board:
                     last_template = templates[key]
-        board_shifts = {}
+        board_frames = {}
         for _path, board in boards:
             _points, board_components = board_points(board)
-            shift_x, shift_y = _mirrored_axis_shift(board, board_components)
-            board_shifts[id(board)] = (shift_x, shift_y)
-            if abs(shift_x) > 0.01 or abs(shift_y) > 0.01:
+            mapper, shift_x, shift_y, angle_offset, label = _board_cad_frame(board, board_components)
+            board_frames[id(board)] = (mapper, shift_x, shift_y, angle_offset)
+            board_name = txt(board, 'Name')
+            if label == 'disagrees':
                 lines.append(
-                    f'Board {txt(board, "Name")}: mirrored absolute shift ({shift_x:g}, {shift_y:g})'
+                    f'Board {board_name}: existing parts do not share one CAD-to-absolute placement, '
+                    'so new parts use the board origin only.'
+                )
+            elif label != 'as stored' or abs(shift_x) > 0.01 or abs(shift_y) > 0.01 or angle_offset:
+                lines.append(
+                    f'Board {board_name}: existing parts place {label} CAD at absolute '
+                    f'shift ({fmt(shift_x)}, {fmt(shift_y)}) and angle offset {fmt(angle_offset)}'
                 )
         ids, links = _collect_ids([board for _path, board in boards] + [panel])
         next_id = (max(ids) if ids else 0) + 1
@@ -669,7 +720,6 @@ class AddMissingComponentsRepository:
                 children = ch(board, 'Children')
                 if children is None:
                     raise ValueError(f'Board {txt(board, "Name")} has no component list.')
-                shift_x, shift_y = board_shifts.get(id(board), (0.0, 0.0))
                 component, next_id, component_id = place(
                     template_info['template'],
                     template_info['part'],
@@ -681,8 +731,7 @@ class AddMissingComponentsRepository:
                     rel_rot,
                     next_id,
                     next_link,
-                    shift_x,
-                    shift_y,
+                    board_frames.get(id(board)),
                 )
                 _insert_component(children, component, ref)
                 add_variant_items(panel, component_id, template_info['excluded'])
