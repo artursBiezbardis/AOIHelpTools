@@ -223,15 +223,15 @@ class AddMissingComponentsTest(unittest.TestCase):
         self.assertIn('HMT parts are not added', report)
         self.assertIn('THT parts are not added', report)
         self.assertIn('fiducials are not added', report)
-        self.assertIn('no template to copy', report)
+        self.assertIn('using last template C1 (CAP100)', report)
         self.assertIn('outside the board', report)
-        self.assertEqual(result['part_numbers'], ['CAP100', 'CAP100'])
+        self.assertEqual(result['part_numbers'], ['CAP100', 'CAP100', 'UNKNOWN'])
 
         first = load_gzip_xml(os.path.join(self.folder.name, '0.board'))
         second = load_gzip_xml(os.path.join(self.folder.name, '1.board'))
         saved_panel = load_gzip_xml(os.path.join(self.folder.name, 'Panel'))
-        self.assertEqual([txt(child, 'Name') for child in ch(first, 'Children')], ['C1', 'C2', 'C10', 'R1'])
-        for blocked in ('H1', 'U1', 'FM9', 'D9', 'C9'):
+        self.assertEqual([txt(child, 'Name') for child in ch(first, 'Children')], ['C1', 'C2', 'C10', 'D9', 'R1'])
+        for blocked in ('H1', 'U1', 'FM9', 'C9'):
             self.assertEqual(components_named(first, blocked), [])
             self.assertEqual(components_named(second, blocked), [])
 
@@ -252,6 +252,12 @@ class AddMissingComponentsTest(unittest.TestCase):
         self.assertEqual(txt(added, 'LocationLinkID'), txt(shifted, 'LocationLinkID'))
         self.assertNotEqual(txt(added, 'ID'), txt(shifted, 'ID'))
         self.assertEqual(txt(body, 'LocationLinkID'), '0')
+        borrowed = components_named(first, 'D9')[0]
+        self.assertEqual(txt(borrowed, 'PartNumber'), 'UNKNOWN')
+        self.assertEqual(txt(borrowed, 'PackageName'), '0402')
+        self.assertEqual(get_xy(borrowed, 'RelativeLocation'), (12.0, 12.0))
+        borrowed_body = ch(ch(borrowed, 'Bodies'), 'Body')
+        self.assertEqual(txt(borrowed_body, 'TemplateName'), 'Part\\UNKNOWN\\Body')
 
         every_id = component_ids(first) + component_ids(second) + component_ids(saved_panel)
         self.assertEqual(len(every_id), len(set(every_id)))
@@ -284,6 +290,23 @@ class AddMissingComponentsTest(unittest.TestCase):
         self.assertIn('already in the recipe', '\n'.join(again['lines']))
         reloaded = load_gzip_xml(os.path.join(self.folder.name, '0.board'))
         self.assertEqual(len(components_named(reloaded, 'C2')), 1)
+
+    def test_part_without_template_uses_the_last_component_on_the_board(self):
+        result = AddMissingComponentsRepository().add(
+            self.folder.name,
+            self.mash,
+            {},
+            ['D9'],
+        )
+        report = '\n'.join(result['lines'])
+
+        self.assertIn('using last template R1 (RES100)', report)
+        self.assertEqual(result['part_numbers'], ['UNKNOWN'])
+        saved = load_gzip_xml(os.path.join(self.folder.name, '0.board'))
+        added = components_named(saved, 'D9')[0]
+        self.assertEqual(txt(added, 'PartNumber'), 'UNKNOWN')
+        self.assertEqual(txt(added, 'PackageName'), '0603')
+        self.assertEqual(txt(ch(ch(added, 'Bodies'), 'Body'), 'TemplateName'), 'Part\\UNKNOWN\\Body')
 
     def test_package_angle_offset_and_mirrored_mash_are_applied(self):
         folder = tempfile.TemporaryDirectory()
