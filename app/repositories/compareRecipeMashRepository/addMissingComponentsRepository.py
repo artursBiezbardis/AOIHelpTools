@@ -528,6 +528,7 @@ class AddMissingComponentsRepository:
             )
         templates = {}
         existing_names = set()
+        last_template = None
         exclusions = variant_map(panel)
         for _path, board in boards:
             _points, board_components = board_points(board)
@@ -537,15 +538,17 @@ class AddMissingComponentsRepository:
                 if not part_number:
                     continue
                 key = part_number.strip().casefold()
-                if key in templates:
-                    continue
-                component_id = txt(component, 'ID')
-                templates[key] = {
-                    'template': make_template(component, board),
-                    'part': part_number,
-                    'package': txt(component, 'PackageName') or '',
-                    'excluded': exclusions.get(int(component_id), {}) if component_id else {},
-                }
+                if key not in templates:
+                    component_id = txt(component, 'ID')
+                    templates[key] = {
+                        'template': make_template(component, board),
+                        'part': part_number,
+                        'package': txt(component, 'PackageName') or '',
+                        'source_ref': ref,
+                        'excluded': exclusions.get(int(component_id), {}) if component_id else {},
+                    }
+                if board is first_board:
+                    last_template = templates[key]
         ids, links = _collect_ids([board for _path, board in boards] + [panel])
         next_id = (max(ids) if ids else 0) + 1
         next_link = (max(links) if links else 0) + 1
@@ -568,11 +571,15 @@ class AddMissingComponentsRepository:
                 lines.append(f'Skipped {ref}: no part number in the mash file')
                 continue
             template_info = templates.get(part_number.casefold())
+            used_last_template = False
             if template_info is None:
-                lines.append(
-                    f'Skipped {ref}: part {part_number} is not in the recipe yet, so there is no template to copy'
-                )
-                continue
+                if last_template is None:
+                    lines.append(
+                        f'Skipped {ref}: part {part_number} is not in the recipe yet, so there is no template to copy'
+                    )
+                    continue
+                template_info = last_template
+                used_last_template = True
             mash_x, mash_y, mash_angle = coordinates[ref]
             rel_x, rel_y = transform.pt(mash_x, mash_y)
             rel_x, rel_y = round(rel_x, 4), round(rel_y, 4)
@@ -591,8 +598,11 @@ class AddMissingComponentsRepository:
                         f'using angle offset {offset:g}'
                     )
                 rel_rot = norm360(transform.ang(mash_angle) + offset)
+            template_note = ''
+            if used_last_template:
+                template_note = f', using last template {template_info["source_ref"]} ({template_info["part"]})'
             lines.append(
-                f'{ref}: PN {part_number}, package {package}, '
+                f'{ref}: PN {part_number}, package {package}{template_note}, '
                 f'mash ({mash_x:g}, {mash_y:g}, {mash_angle:g}) -> board ({rel_x:g}, {rel_y:g}) rot {rel_rot:g}'
             )
             for _path, board in boards:
@@ -620,6 +630,7 @@ class AddMissingComponentsRepository:
                 lines.append(f'Added {package} to the package library as Shared.')
             part_numbers.append(part_number)
             existing_names.add(ref)
+            last_template = template_info
             added = True
         if added:
             for path, board in boards:
