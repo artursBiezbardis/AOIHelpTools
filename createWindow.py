@@ -188,6 +188,35 @@ def popup_ok_cancel(message, title="Confirm", ok_text="OK", cancel_text="Cancel"
     return chosen["value"]
 
 
+def popup_message(message, title="Done"):
+    parent = _dialog_parent()
+    dialog = tk.Toplevel(parent)
+    dialog.title(title)
+    dialog.configure(bg=BACKGROUND)
+    dialog.transient(parent)
+    ttk.Label(dialog, text=message, style="App.TLabel", wraplength=640, justify="left").pack(
+        anchor="w", fill="x", padx=12, pady=(12, 6)
+    )
+
+    def accept():
+        dialog.destroy()
+
+    ttk.Button(dialog, text="OK", style="Accent.TButton", command=accept).pack(anchor="e", padx=12, pady=(6, 12))
+    dialog.bind("<Return>", lambda _event: accept())
+    dialog.bind("<Escape>", lambda _event: accept())
+    dialog.protocol("WM_DELETE_WINDOW", accept)
+    dialog.update_idletasks()
+    width = max(dialog.winfo_reqwidth(), 480)
+    height = dialog.winfo_reqheight()
+    x = parent.winfo_rootx() + max(0, (parent.winfo_width() - width) // 2)
+    y = parent.winfo_rooty() + max(0, (parent.winfo_height() - height) // 2)
+    dialog.geometry(f"{width}x{height}+{x}+{y}")
+    dialog.minsize(width, height)
+    dialog.grab_set()
+    dialog.focus_force()
+    dialog.wait_window()
+
+
 def popup_text(message, title="Done", default_text=""):
     parent = _dialog_parent()
     dialog = tk.Toplevel(parent)

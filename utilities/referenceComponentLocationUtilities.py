@@ -44,6 +44,8 @@ class ReferenceComponentLocationUtilities:
                         break
                     count = count+1
 
+            if not results_x or not results_y:
+                continue
             x_median = (sorted(results_x))[(len(results_x)) // 2]
             y_median = (sorted(results_y))[(len(results_y)) // 2]
             validate_x = self.check_if_list_values_in_range(results_x, x_median, self.ALLOWANCE_OFFSET_X, self.RESULTS_CONFIDENCE_THRESHOLD)
