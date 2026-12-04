@@ -19,7 +19,7 @@ from app.repositories.compareRecipeMashRepository.addMissingComponentsRepository
     save_gzip_xml,
     txt,
 )
-from app.services.compareRecipeMashServices.componentAddRules import is_addable_row
+from app.services.compareRecipeMashServices.componentAddRules import is_addable_row, is_fod
 from app.services.compareRecipeMashServices.updateRecipeComponentsFromMash import (
     UpdateRecipeComponentsFromMash,
 )
@@ -156,6 +156,8 @@ class AddRulesTest(unittest.TestCase):
         self.assertTrue(service.validate_table_for_update([rows[0]]))
         self.assertFalse(service.validate_table_for_update([rows[1], rows[2], rows[3]]))
         self.assertFalse(service.validate_table_for_update([rows[-1]]))
+        self.assertTrue(is_fod('FOD_1', 'Template_FOD', 'FOD'))
+        self.assertFalse(is_fod('C1', 'CAP100', '0402'))
 
     def test_add_checkbox_starts_enabled(self):
         checkbox = next(
@@ -290,6 +292,35 @@ class AddMissingComponentsTest(unittest.TestCase):
         self.assertIn('already in the recipe', '\n'.join(again['lines']))
         reloaded = load_gzip_xml(os.path.join(self.folder.name, '0.board'))
         self.assertEqual(len(components_named(reloaded, 'C2')), 1)
+
+    def test_fod_is_never_used_as_a_template(self):
+        fod = component('FOD_1', 'Template_FOD', 'FOD', 70, 30, 0, 50, 120)
+        write_tree(self.folder.name, '0.board', board('B1', 1, 0, 0, [
+            component('C1', 'CAP100', '0402', 10, 20, 0, 10, 100),
+            component('R1', 'RES100', '0603', 60, 20, 0, 20, 110),
+            fod,
+        ], self.fiducials))
+        mash = dict(self.mash)
+        mash['Q1'] = mash_part('Template_FOD', 18, 18, 0)
+
+        unknown = AddMissingComponentsRepository().add(self.folder.name, self.mash, {}, ['D9'])
+        unknown_report = '\n'.join(unknown['lines'])
+        self.assertIn('using last template R1 (RES100)', unknown_report)
+        self.assertNotIn('FOD', unknown_report)
+        saved = load_gzip_xml(os.path.join(self.folder.name, '0.board'))
+        added = components_named(saved, 'D9')[0]
+        self.assertEqual(txt(added, 'PackageName'), '0603')
+        self.assertEqual(txt(added, 'PartNumber'), 'UNKNOWN')
+
+        matched = AddMissingComponentsRepository().add(self.folder.name, mash, {}, ['Q1'])
+        matched_report = '\n'.join(matched['lines'])
+        self.assertIn('using last template R1 (RES100)', matched_report)
+        self.assertNotIn('FOD_1', matched_report)
+        saved = load_gzip_xml(os.path.join(self.folder.name, '0.board'))
+        copied = components_named(saved, 'Q1')[0]
+        self.assertEqual(txt(copied, 'PartNumber'), 'Template_FOD')
+        self.assertEqual(txt(copied, 'PackageName'), '0603')
+        self.assertEqual(txt(ch(ch(copied, 'Bodies'), 'Body'), 'TemplateName'), 'Part\\Template_FOD\\Body')
 
     def test_part_without_template_uses_the_last_component_on_the_board(self):
         result = AddMissingComponentsRepository().add(

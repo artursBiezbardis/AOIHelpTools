@@ -535,7 +535,8 @@ class AddMissingComponentsRepository:
             for ref, component in board_components.items():
                 existing_names.add(ref)
                 part_number = txt(component, 'PartNumber')
-                if not part_number:
+                package_name = txt(component, 'PackageName') or ''
+                if not part_number or rules.is_fod(ref, part_number, package_name):
                     continue
                 key = part_number.strip().casefold()
                 if key not in templates:
@@ -543,7 +544,7 @@ class AddMissingComponentsRepository:
                     templates[key] = {
                         'template': make_template(component, board),
                         'part': part_number,
-                        'package': txt(component, 'PackageName') or '',
+                        'package': package_name,
                         'source_ref': ref,
                         'excluded': exclusions.get(int(component_id), {}) if component_id else {},
                     }
@@ -571,6 +572,10 @@ class AddMissingComponentsRepository:
                 lines.append(f'Skipped {ref}: no part number in the mash file')
                 continue
             template_info = templates.get(part_number.casefold())
+            if template_info is not None and rules.is_fod(
+                template_info['source_ref'], template_info['part'], template_info['package']
+            ):
+                template_info = None
             used_last_template = False
             if template_info is None:
                 if last_template is None:

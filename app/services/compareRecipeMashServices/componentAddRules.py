@@ -14,6 +14,13 @@ def cell_text(value):
     return str(value).strip()
 
 
+def is_fod(name, part_number='', package=''):
+    for value in (name, part_number, package):
+        if 'fod' in cell_text(value).lower():
+            return True
+    return False
+
+
 def is_fiducial(name, kind=''):
     kind_text = cell_text(kind).lower()
     if FIDUCIAL_NAME.match(cell_text(name)):
