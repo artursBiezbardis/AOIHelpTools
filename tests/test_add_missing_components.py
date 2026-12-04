@@ -17,6 +17,7 @@ from app.repositories.compareRecipeMashRepository.addMissingComponentsRepository
     ln,
     load_gzip_xml,
     save_gzip_xml,
+    set_xy,
     txt,
 )
 from app.services.compareRecipeMashServices.componentAddRules import is_addable_row, is_fod
@@ -401,6 +402,46 @@ class AddMissingComponentsTest(unittest.TestCase):
             self.assertEqual(get_xy(placed, 'RelativeLocation'), (-30.0, 40.0))
             self.assertEqual(components_named(saved, 'C9'), [])
             self.assertIn('outside the board', report)
+        finally:
+            folder.cleanup()
+
+    def test_mirrored_board_absolute_position_is_measured_from_the_far_edge(self):
+        # Existing parts on a mirrored board keep negative CAD X and a positive absolute X
+        # one board-width further along. Added parts have to follow that same shift.
+        folder = tempfile.TemporaryDirectory()
+        try:
+            origin_x, origin_y = 10.628, 7.896
+            cad_x, cad_y = -149.004, 147.317
+            absolute_x, absolute_y = 44.105, 155.214
+            existing = component('CN1347', 'CAP100', '0402', cad_x, cad_y, 0, 10, 100)
+            recipe = board('B1', 1, origin_x, origin_y, [existing], self.fiducials)
+            ch(recipe, 'BoardWidth').text = '182.48'
+            ch(recipe, 'BoardHeight').text = '182.23'
+            set_xy(existing, absolute_x, absolute_y)
+            set_xy(ch(ch(existing, 'Bodies'), 'Body'), absolute_x + 0.5, absolute_y)
+            write_tree(folder.name, '0.board', recipe)
+            mash = {
+                'FM1': mash_part('FM1', 0, 0, kind='FIDUCIAL'),
+                'FM2': mash_part('FM2', -100, 0, kind='FIDUCIAL'),
+                'FM3': mash_part('FM3', 0, 50, kind='FIDUCIAL'),
+                'CN1347': mash_part('CAP100', -cad_x, cad_y, 0),
+                'C21109': mash_part('CAP100', 30, 40, 0),
+            }
+            result = AddMissingComponentsRepository().add(folder.name, mash, {}, ['C21109'])
+            report = '\n'.join(result['lines'])
+
+            saved = load_gzip_xml(os.path.join(folder.name, '0.board'))
+            placed = components_named(saved, 'C21109')[0]
+            self.assertEqual(get_xy(placed, 'RelativeLocation'), (-30.0, 40.0))
+            self.assertAlmostEqual(get_xy(placed)[0], origin_x + 182.48 - 30, delta=0.001)
+            self.assertAlmostEqual(get_xy(placed)[1], origin_y + 40, delta=0.001)
+            body = ch(ch(placed, 'Bodies'), 'Body')
+            self.assertAlmostEqual(get_xy(body)[0], origin_x + 182.48 - 30 + 0.5, delta=0.001)
+            self.assertAlmostEqual(get_xy(body)[1], origin_y + 40, delta=0.001)
+            self.assertIn('mirrored absolute shift (182.48, 0)', report)
+            kept = components_named(saved, 'CN1347')[0]
+            self.assertEqual(get_xy(kept, 'RelativeLocation'), (cad_x, cad_y))
+            self.assertEqual(get_xy(kept), (absolute_x, absolute_y))
         finally:
             folder.cleanup()
 
