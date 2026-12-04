@@ -51,7 +51,7 @@ class CompareRecipeMashView:
         [
             ui.checkbox('Remove components that are not in mash', key='-REMOVE_COMPONENTS-', enable_events=True),
             ui.checkbox("Remove FOD's where components are removed", key='-REMOVE_FODS-', enable_events=True),
-            ui.checkbox("Add components that are not in recipe", key='-ADD_COMPONENTS-', enable_events=True, disabled=True),
+            ui.checkbox("Add components that are not in recipe", key='-ADD_COMPONENTS-', enable_events=True),
         ],
     ]
 
@@ -83,14 +83,19 @@ class CompareRecipeMashView:
                     'REMOVE_FODS': values['-REMOVE_FODS-'],
                     'ADD_COMPONENTS': values['-ADD_COMPONENTS-'],
                 }
-                updateRecipe.UpdateRecipeComponentsFromMash().main(table, values['-FILE1-'], actions)
+                summary = updateRecipe.UpdateRecipeComponentsFromMash().main(
+                    table, values['-FILE1-'], actions, values['-FILE2-']
+                )
+                if summary:
+                    ui.popup_message(summary, title='Recipe updated')
             elif event == '-EXCEL-' and table:
                 exportExcel.ExportToExcelService().create_excel(table[0], self.table_headings)
             elif event == '-COMPARE-':
                 table = compare.main(values['-FILE1-'], values['-FILE2-'])
                 self.window['-TABLE-'].update(values=table[0], visible=True)
                 self.window['-EXCEL-'].update(disabled=False)
-                if update_recipe.validate_table_for_update(table[0]):
-                    self.window['-UPDATE-'].update(disabled=False)
+                self.window['-UPDATE-'].update(
+                    disabled=not update_recipe.validate_table_for_update(table[0])
+                )
             elif values['-FILE1-'] and values['-FILE2-']:
                 self.window['-COMPARE-'].update(disabled=False)
